@@ -1,9 +1,10 @@
 import asyncio
-import httpx
 import logging
 import time
-from typing import Optional, Union, Dict
+from typing import Dict, Optional, Union
 from urllib.parse import urlparse
+
+import httpx
 
 logger = logging.getLogger("fastapi_reverse_proxy")
 
@@ -19,12 +20,12 @@ class HealthChecker:
 
         self.interval = interval
         self.timeout = timeout
-        
+
         # Determine and enforce strict type (no mixing)
         first_type = type(targets[0])
         if first_type not in (str, dict):
              raise TypeError("Targets must be a list of strings or a list of dictionaries")
-        
+
         self.is_personalized = (first_type is dict)
         self._global_ping_path = "/"
 
@@ -36,7 +37,7 @@ class HealthChecker:
         for idx, t in enumerate(targets):
             if not isinstance(t, first_type):
                 raise TypeError(f"Mixed types in targets at index {idx}. Total list must be same type.")
-            
+
             if self.is_personalized:
                 if "host" not in t:
                     raise KeyError(f"Target dictionary at index {idx} missing required 'host' key")
@@ -95,7 +96,7 @@ class HealthChecker:
     async def _check_target(self, host: str):
         path = self._targets_map[host]
         url = f"{host.rstrip('/')}/{path.lstrip('/')}"
-        
+
         start_time = time.perf_counter()
         try:
             response = await self._client.head(url)

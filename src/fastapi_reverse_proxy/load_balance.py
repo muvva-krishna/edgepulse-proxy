@@ -1,9 +1,11 @@
-from .health_check import HealthChecker
-from fastapi import Request, Response, WebSocket
-from urllib.parse import urlparse
+import logging
 from typing import Dict, Optional
-import asyncio, logging
+from urllib.parse import urlparse
+
+from fastapi import Request, Response, WebSocket
 from url_normalize import url_normalize
+
+from .health_check import HealthChecker
 
 logger = logging.getLogger("fastapi_reverse_proxy")
 
@@ -15,27 +17,27 @@ class LoadBalancer:
     
     Includes request limits that reset every health-check interval.
     """
-    
+
     def __init__(self, servers: list | HealthChecker):
         self.servers = servers
         self.__index = 0
         self.__healthMode: bool = isinstance(servers, HealthChecker)
-        
+
         # Local request tracking
         self._request_counts: Dict[str, int] = {}
         self._last_health_update: float = 0.0
-        
+
         # Limits: host -> max_requests
         self._limits_map: Dict[str, Optional[int]] = {}
         self._global_max_requests: Optional[int] = None
-        
+
         if self.__healthMode:
              # Populate initial limits if targets were dictionaries (Manual mode)
              for host in self.servers.targets:
                  # Check 'maxrequests' in the target_configs from the health checker
                  config = self.servers.target_configs.get(host, {})
                  self._limits_map[host] = config.get("maxrequests")
-                 
+
     @property
     def max_requests(self) -> Optional[int]:
         if self.__healthMode and self.servers.is_personalized:
@@ -58,22 +60,22 @@ class LoadBalancer:
         if self.servers.last_update > self._last_health_update:
             self._request_counts = {h: 0 for h in self.servers.targets}
             self._last_health_update = self.servers.last_update
-        
+
         # Get healthy hosts with their latencies
         r = self.servers.get_response_times()
-        
+
         # Filter out those over their limit
         available = {}
         for host, latency in r.items():
             # Use specific limit from _limits_map OR the global one if it's not set per-host
             limit = self._limits_map.get(host) if self.servers.is_personalized else self._global_max_requests
-            
+
             if limit is None or self._request_counts.get(host, 0) < limit:
                 available[host] = latency
-        
+
         if not available:
             return None
-        
+
         return min(available, key=lambda t: available[t])
     def peek(self) -> str | None:
         if self.__healthMode:
@@ -81,7 +83,7 @@ class LoadBalancer:
         else:
             if not self.servers: return None
             return self.servers[self.__index]
-    
+
     def get(self) -> str | None:
         if self.__healthMode:
             best = self._get_best_healthy()
@@ -94,7 +96,7 @@ class LoadBalancer:
                 return self.servers[self.__index]
             finally:
                 self.__index = (self.__index + 1) % len(self.servers)
-        
+
     def get_all(self) -> list:
         if self.__healthMode: return self.servers.targets
         else: return self.servers
@@ -107,37 +109,32 @@ class LoadBalancer:
         self.__index = index
 
     async def proxy_pass(
-        self, 
-        req: Request, 
-        path: str, 
+        self,
+        req: Request,
+        path: str,
         **proxy_args
     ):
         from .proxy_pass import proxy_pass as _proxy_pass  # Late import
-        
+
         target = self.get()
         if not target:
             return Response("Service Unavailable: No healthy backends available or all over limit", status_code=503)
-            
-        #u = urlparse(target)
-        #origin = f"{u.scheme}://{u.netloc}"
-        # Smart pathing: combine origin and user-provided path
-        #dest_url = f"{origin.rstrip('/')}/{path.lstrip('/')}"
-        
+
         return await _proxy_pass(
-            request=req, 
+            request=req,
             host=url_normalize(target, default_scheme="http"),
             path=path,
             **proxy_args
         )
 
     async def proxy_pass_websocket(
-        self, 
-        websocket: WebSocket, 
-        path: Optional[str] = None, 
+        self,
+        websocket: WebSocket,
+        path: Optional[str] = None,
         **proxy_args
     ):
         from .proxy_pass import proxy_pass_websocket as _proxy_pass_ws  # Late import
-        
+
         target = self.get()
         if not target:
             await websocket.close(code=1011)
@@ -145,10 +142,10 @@ class LoadBalancer:
 
         u = urlparse(target)
         origin = f"{u.scheme}://{u.netloc}"
-        
+
 
         return await _proxy_pass_ws(
-            websocket, 
+            websocket,
             host=origin,
             path=path,
             **proxy_args

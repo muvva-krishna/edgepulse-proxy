@@ -1,20 +1,22 @@
-from fastapi import Request, WebSocket, HTTPException, WebSocketException
-from fastapi import status as http_codes
-from fastapi.websockets import WebSocketState
-from fastapi.responses import StreamingResponse
-from starlette.background import BackgroundTask
-from url_normalize import url_normalize
-import httpx
-import anyio
-import websockets
 import asyncio
+import inspect
 import json
 import logging
-import inspect
-from typing import Optional
-from .proxy_httpx import get_httpx_client
-from urllib.parse import urlparse
 import warnings
+from typing import Optional
+from urllib.parse import urlparse
+
+import anyio
+import httpx
+import websockets
+from fastapi import HTTPException, Request, WebSocket, WebSocketException
+from fastapi import status as http_codes
+from fastapi.responses import StreamingResponse
+from fastapi.websockets import WebSocketState
+from starlette.background import BackgroundTask
+from url_normalize import url_normalize
+
+from .proxy_httpx import get_httpx_client
 
 logger = logging.getLogger("fastapi_reverse_proxy")
 
@@ -44,9 +46,9 @@ async def handle_proxy_exception(e: Exception):
         raise HTTPException(status_code=502, detail="Bad Gateway")
     # Re-raise other exceptions (like CancelledError or internal bugs) to avoid masking
     raise e
-    
+
 async def proxy_pass(
-    request: Request, 
+    request: Request,
     host: str,
     path: Optional[str] = None,
     timeout: Optional[float] = None, # DEPRECATED!
@@ -86,18 +88,18 @@ async def proxy_pass(
             DeprecationWarning,
             stacklevel=2
         )
-    
+
     if path is None: path = request.url.path # set to path
-    
+
     # normalize host + path
     url = url_normalize(host + path, default_scheme="http")
-    
+
     if forward_query and request.url.query:
         url = f"{url}?{request.url.query}" if "?" not in url else f"{url}&{request.url.query}"
-        
+
     # normalize again
     url = url_normalize(url ,default_scheme="http")
-    
+
     # Determine method
     final_method = method or request.method
 
@@ -106,19 +108,19 @@ async def proxy_pass(
         headers = dict(override_headers)
     else:
         headers = dict(request.headers)
-    
+
     # Apply additional headers
     if additional_headers:
         headers.update(additional_headers)
-    
+
     if override_host:
         # use the supplied host header
         headers['host'] = override_host
     else:
-        # Let httpx handle the host header 
+        # Let httpx handle the host header
         headers.pop("host", None)
 
-    # Let httpx handle connection management    
+    # Let httpx handle connection management
     headers.pop("connection", None)
 
     # HTTPX should calculate this one automatically. No point in keeping it
@@ -173,9 +175,9 @@ async def proxy_pass(
             if isinstance(override_body, (list, dict)):
                 # Stringify the JSON and convert to binary
                 content = json.dumps(override_body).encode()
-                # If no content type is set, set to JSON 
+                # If no content type is set, set to JSON
                 headers.setdefault("content-type","application/json")
-            elif isinstance(override_body, str): 
+            elif isinstance(override_body, str):
                 # Convert to binary if it's a string
                 content = override_body.encode()
             else:
@@ -262,24 +264,24 @@ async def proxy_pass(
             # If we fail here, the ownership hasn't passed to StreamingResponse yet
             await rp_resp.aclose()
             raise e
-            
+
     except BaseException as e:
         # Catch EVERY exception (including CancelledError) for local client cleanup
         if not is_global_client and client:
             await client.aclose()
-        
+
         # Transform httpx errors into proper HTTP responses
         if not isinstance(e, asyncio.CancelledError):
             await handle_proxy_exception(e)
-            
+
         raise e
 
 
 async def proxy_pass_websocket(
-    websocket: WebSocket, 
+    websocket: WebSocket,
     host: str,
     path: Optional[str] = None,
-    subprotocols: Optional[list[str]] = None, 
+    subprotocols: Optional[list[str]] = None,
     forward_query: bool = True,
     additional_headers: Optional[dict] = None,
     override_headers: Optional[dict] = None,
@@ -292,10 +294,10 @@ async def proxy_pass_websocket(
     - forward_query: If True, automatically appends the request's query string.
     - timeout: Time to wait for the connection handshake (open_timeout).
     """
-    
+
     if path is None: path = websocket.url.path
     url = url_normalize_ws(host + path)
-    
+
     if forward_query and websocket.url.query:
         url = f"{url}?{websocket.url.query}" if "?" not in url else f"{url}&{websocket.url.query}"
 
@@ -309,9 +311,8 @@ async def proxy_pass_websocket(
     if override_headers is not None:
         headers = dict(override_headers)
     else:
-        #client_host = websocket.client.host if websocket.client else "unknown"
         headers = dict(websocket.headers)
-    
+
     if additional_headers:
         headers.update(additional_headers)
 
@@ -326,7 +327,7 @@ async def proxy_pass_websocket(
         # Modern (12.0+): additional_headers, Legacy: extra_headers
         _params = inspect.signature(websockets.connect).parameters
         header_param = "additional_headers" if "additional_headers" in _params else "extra_headers"
-        
+
         connect_kwargs = {
             header_param: headers,
             "subprotocols": supported_subprotocols,
@@ -355,7 +356,7 @@ async def proxy_pass_websocket(
             else:
                 logger.error(f"WebSocket Proxy Error: {e}")
                 raise WebSocketException(code=http_codes.WS_1008_POLICY_VIOLATION, reason=f"WebSocket Proxy Error: {e}"[:123]) # max 123 byte
-        else: 
+        else:
             if websocket.client_state == WebSocketState.CONNECTED:
                 try: await websocket.close(code=http_codes.WS_1012_SERVICE_RESTART)
                 except: pass
@@ -400,7 +401,7 @@ async def _handle_ws_bidirectional(websocket: WebSocket, target_ws):
         asyncio.create_task(client_to_target()),
         asyncio.create_task(target_to_client())
     ]
-    
+
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
