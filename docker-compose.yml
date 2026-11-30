@@ -1,0 +1,29 @@
+services:
+  upstream:
+    image: hashicorp/http-echo:1.0
+    command: ["-listen=:8080", "-text={\"service\":\"upstream-echo\",\"status\":\"ok\"}"]
+    ports:
+      - "8080:8080"
+
+  reverse-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      UPSTREAM_URLS: http://upstream:8080
+      HOST: 0.0.0.0
+      PORT: 8000
+      LOG_LEVEL: INFO
+      LOG_FORMAT: json
+      HEALTH_CHECK_ENABLED: "true"
+      HEALTH_CHECK_INTERVAL: "10"
+      HEALTH_CHECK_TIMEOUT: "5"
+    depends_on:
+      - upstream
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3

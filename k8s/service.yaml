@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: fastapi-reverse-proxy
+  labels:
+    app: fastapi-reverse-proxy
+spec:
+  type: ClusterIP
+  selector:
+    app: fastapi-reverse-proxy
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
