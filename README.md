@@ -58,5 +58,3 @@ curl http://127.0.0.1:8000/metrics
 - Cleaned up dead commented-out code in `load_balance.py` and `proxy_pass.py`.
 
 ---
-
-Based on https://github.com/tfsantos05/fastapi-reverse-proxy by tfsantos05, MIT License.
