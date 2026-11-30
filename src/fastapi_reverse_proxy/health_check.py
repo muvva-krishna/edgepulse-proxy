@@ -10,7 +10,14 @@ logger = logging.getLogger("fastapi_reverse_proxy")
 
 
 class HealthChecker:
-    def __init__(self, targets: list[str] | list[dict], interval: int = 10, timeout: int = 10, httpx_client: httpx.AsyncClient | None = None):
+    def __init__(
+        self,
+        targets: list[str] | list[dict],
+        interval: int = 10,
+        timeout: int = 10,
+        httpx_client: httpx.AsyncClient | None = None,
+        ping_path: str = "/",
+    ):
         if not targets:
             raise ValueError("Targets list cannot be empty")
         if interval < 1:
@@ -27,7 +34,7 @@ class HealthChecker:
              raise TypeError("Targets must be a list of strings or a list of dictionaries")
 
         self.is_personalized = (first_type is dict)
-        self._global_ping_path = "/"
+        self._global_ping_path = ping_path
 
         # Internal storage
         self._targets_map: Dict[str, str] = {}
@@ -38,7 +45,7 @@ class HealthChecker:
             if not isinstance(t, first_type):
                 raise TypeError(f"Mixed types in targets at index {idx}. Total list must be same type.")
 
-            if self.is_personalized:
+            if isinstance(t, dict):
                 if "host" not in t:
                     raise KeyError(f"Target dictionary at index {idx} missing required 'host' key")
                 u = urlparse(t["host"])
@@ -60,7 +67,7 @@ class HealthChecker:
 
         # Track if WE created the client so we know if we should close it
         self._owns_client = httpx_client is None
-        self._client = httpx_client or httpx.AsyncClient(timeout=self.timeout)
+        self._client: Optional[httpx.AsyncClient] = httpx_client or httpx.AsyncClient(timeout=self.timeout)
 
     @property
     def ping_path(self) -> str:
@@ -94,6 +101,9 @@ class HealthChecker:
                 pass
 
     async def _check_target(self, host: str):
+        if self._client is None:
+            self.status[host] = False
+            return
         path = self._targets_map[host]
         url = f"{host.rstrip('/')}/{path.lstrip('/')}"
 

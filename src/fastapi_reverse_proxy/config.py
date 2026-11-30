@@ -23,6 +23,7 @@ class Settings:
     log_level: str = "INFO"
     log_format: str = "json"
     health_check_enabled: bool = False
+    health_check_path: str = "/"
     health_check_interval: int = 10
     health_check_timeout: int = 5
     request_timeout: Optional[float] = None
@@ -43,6 +44,7 @@ class Settings:
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
             log_format=os.getenv("LOG_FORMAT", "json").lower(),
             health_check_enabled=_parse_bool(os.getenv("HEALTH_CHECK_ENABLED", "false")),
+            health_check_path=os.getenv("HEALTH_CHECK_PATH", "/"),
             health_check_interval=int(os.getenv("HEALTH_CHECK_INTERVAL", "10")),
             health_check_timeout=int(os.getenv("HEALTH_CHECK_TIMEOUT", "5")),
             request_timeout=_parse_optional_float(os.getenv("REQUEST_TIMEOUT")),

@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .config import Settings
 from .health_check import HealthChecker
@@ -27,6 +27,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             list(cfg.upstream_urls),
             interval=cfg.health_check_interval,
             timeout=cfg.health_check_timeout,
+            ping_path=cfg.health_check_path,
         )
         lb = LoadBalancer(checker)
     else:
@@ -48,8 +49,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.state.health_checker = checker
     app.state.load_balancer = lb
 
-    @app.get("/health", include_in_schema=False)
-    async def health():
+    @app.get("/livez", include_in_schema=False)
+    async def livez():
+        return JSONResponse(status_code=200, content={"status": "ok"})
+
+    async def _readiness_response() -> JSONResponse:
         if checker is None:
             return JSONResponse(
                 status_code=200,
@@ -81,6 +85,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             },
         )
 
+    @app.get("/readyz", include_in_schema=False)
+    async def readyz():
+        return await _readiness_response()
+
+    @app.get("/health", include_in_schema=False)
+    async def health():
+        return await _readiness_response()
+
     @app.get("/metrics", include_in_schema=False)
     async def prometheus_metrics():
         if checker is not None:
@@ -106,8 +118,39 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 connect_timeout=cfg.connect_timeout,
                 read_timeout=cfg.read_timeout,
             )
+            if isinstance(response, StreamingResponse):
+                orig_iterator = response.body_iterator
+
+                async def tracked_stream():
+                    stream_error: Optional[Exception] = None
+                    try:
+                        async for chunk in orig_iterator:
+                            yield chunk
+                    except Exception as exc:
+                        stream_error = exc
+                        metrics.record_error(request.method, f"stream_{type(exc).__name__}")
+                        raise
+                    finally:
+                        duration = time.perf_counter() - start
+                        metrics.record_request(request.method, response.status_code, duration)
+                        log_fn = logger.warning if stream_error else logger.info
+                        log_fn(
+                            "Proxied HTTP stream failed" if stream_error else "Proxied HTTP request",
+                            extra={
+                                "method": request.method,
+                                "path": target_path,
+                                "status_code": response.status_code,
+                                "duration_ms": round(duration * 1000, 2),
+                            },
+                        )
+
+                response.body_iterator = tracked_stream()
+                return response
+
             duration = time.perf_counter() - start
             metrics.record_request(request.method, response.status_code, duration)
+            if response.status_code >= 500:
+                metrics.record_error(request.method, f"http_{response.status_code}")
             logger.info(
                 "Proxied HTTP request",
                 extra={
@@ -150,7 +193,35 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.websocket("/{path:path}")
     async def ws_tunnel(websocket: WebSocket, path: str):
         target_path = f"/{path}" if path else "/"
-        await lb.proxy_pass_websocket(websocket, path=target_path)
+        start = time.perf_counter()
+        metrics.record_ws_connect()
+        try:
+            await lb.proxy_pass_websocket(
+                websocket,
+                path=target_path,
+                timeout=cfg.connect_timeout,
+            )
+            logger.info(
+                "Proxied WebSocket session closed",
+                extra={
+                    "method": "WS",
+                    "path": target_path,
+                    "duration_ms": round((time.perf_counter() - start) * 1000, 2),
+                },
+            )
+        except Exception as exc:
+            metrics.record_ws_error(type(exc).__name__)
+            logger.warning(
+                "WebSocket proxy error",
+                extra={
+                    "method": "WS",
+                    "path": target_path,
+                    "duration_ms": round((time.perf_counter() - start) * 1000, 2),
+                },
+            )
+            raise
+        finally:
+            metrics.record_ws_disconnect()
 
     return app
 

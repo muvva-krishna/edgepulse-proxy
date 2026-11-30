@@ -3,7 +3,7 @@ import inspect
 import json
 import logging
 import warnings
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 import anyio
@@ -34,9 +34,27 @@ WS_HANDSHAKE_HEADERS = {
     "sec-websocket-protocol"
 }
 
-def url_normalize_ws(url:str):
+def _extract_connection_headers(values: list[str]) -> set[str]:
+    """Parse header names nominated in RFC 7230 §6.1 Connection header(s)."""
+    nominated: set[str] = set()
+    for val in values:
+        for token in val.split(","):
+            name = token.strip().lower()
+            if name:
+                nominated.add(name)
+    return nominated
+
+
+def _find_header_key(headers: dict[str, str], target_lower: str) -> Optional[str]:
+    for key in headers:
+        if key.lower() == target_lower:
+            return key
+    return None
+
+
+def url_normalize_ws(url: str) -> str:
     u = urlparse(url)
-    return url_normalize(url.replace(u.scheme, "http", 1)).replace("http", u.scheme, 1)
+    return str(url_normalize(url.replace(u.scheme, "http", 1)).replace("http", u.scheme, 1))
 
 async def handle_proxy_exception(e: Exception):
     """Maps internal exceptions to FastAPI HTTPExceptions for the client."""
@@ -105,29 +123,51 @@ async def proxy_pass(
 
     # Resolve headers
     if override_headers is not None:
-        headers = dict(override_headers)
+        headers: dict[str, str] = dict(override_headers)
+        conn_values = [v for k, v in headers.items() if k.lower() == "connection"]
     else:
         headers = dict(request.headers)
+        conn_values = request.headers.getlist("connection")
 
     # Apply additional headers
     if additional_headers:
         headers.update(additional_headers)
+        conn_values.extend(v for k, v in additional_headers.items() if k.lower() == "connection")
+
+    # Preserve original Host before popping for X-Forwarded-Host
+    orig_host_key = _find_header_key(headers, "host")
+    orig_host = headers.get(orig_host_key) if orig_host_key else request.url.netloc
+
+    # Collect RFC 7230 §6.1 Connection-nominated hop-by-hop headers before removing Connection
+    req_excluded = EXCLUDED_HEADERS | _extract_connection_headers(conn_values) | {"content-length"}
 
     if override_host:
         # use the supplied host header
-        headers['host'] = override_host
+        if orig_host_key and orig_host_key != "host":
+            headers.pop(orig_host_key, None)
+        headers["host"] = override_host
     else:
         # Let httpx handle the host header
-        headers.pop("host", None)
+        if orig_host_key:
+            headers.pop(orig_host_key, None)
 
-    # Let httpx handle connection management
-    headers.pop("connection", None)
+    # Remove hop-by-hop headers and content-length (HTTPX calculates automatically)
+    headers = {k: v for k, v in headers.items() if k.lower() not in req_excluded}
 
-    # HTTPX should calculate this one automatically. No point in keeping it
-    headers.pop("content-length", None)
+    # Inject standard reverse-proxy forwarding headers
+    client_host = request.client.host if request.client else None
+    if client_host:
+        xff_key = _find_header_key(headers, "x-forwarded-for")
+        if xff_key:
+            headers[xff_key] = f"{headers[xff_key]}, {client_host}"
+        else:
+            headers["X-Forwarded-For"] = client_host
 
-    # Remove hop-to-hop headers
-    headers = {k: v for k, v in headers.items() if k.lower() not in EXCLUDED_HEADERS}
+    if not _find_header_key(headers, "x-forwarded-proto"):
+        headers["X-Forwarded-Proto"] = request.url.scheme
+
+    if orig_host and not _find_header_key(headers, "x-forwarded-host"):
+        headers["X-Forwarded-Host"] = orig_host
 
     phase_timeouts = {
         "connect_timeout": connect_timeout,
@@ -171,6 +211,7 @@ async def proxy_pass(
 
     try:
         # Prepare content
+        content: Any
         if override_body is not None:
             if isinstance(override_body, (list, dict)):
                 # Stringify the JSON and convert to binary
@@ -207,17 +248,17 @@ async def proxy_pass(
                 rp_resp = await client.send(rp_req, stream=True)
 
         try:
-            # Filter response headers
-            resp_headers = {}
-            for k, v in rp_resp.headers.items():
-                if k.lower() in EXCLUDED_HEADERS:
-                    continue
-                if k.lower() == "content-length":
-                    continue
-                resp_headers[k] = v
-
-            # Prevents NGINX from buffering
-            resp_headers["X-Accel-Buffering"] = "no"
+            # Filter response headers while preserving multi-value headers (e.g., Set-Cookie)
+            resp_excluded = (
+                EXCLUDED_HEADERS
+                | _extract_connection_headers(rp_resp.headers.get_list("connection"))
+                | {"content-length"}
+            )
+            resp_headers_list: list[tuple[str, str]] = [
+                (k, v)
+                for k, v in rp_resp.headers.multi_items()
+                if k.lower() not in resp_excluded
+            ]
 
             cleaned_up = False
 
@@ -254,12 +295,16 @@ async def proxy_pass(
                     with anyio.CancelScope(shield=True):
                         await cleanup()
 
-            return StreamingResponse(
+            streaming_response = StreamingResponse(
                 response_stream(),
                 status_code=rp_resp.status_code,
-                headers=resp_headers,
-                background=BackgroundTask(cleanup)
+                background=BackgroundTask(cleanup),
             )
+            for k, v in resp_headers_list:
+                streaming_response.headers.append(k, v)
+            # Prevents NGINX from buffering
+            streaming_response.headers["X-Accel-Buffering"] = "no"
+            return streaming_response
         except BaseException as e:
             # If we fail here, the ownership hasn't passed to StreamingResponse yet
             await rp_resp.aclose()
@@ -271,7 +316,7 @@ async def proxy_pass(
             await client.aclose()
 
         # Transform httpx errors into proper HTTP responses
-        if not isinstance(e, asyncio.CancelledError):
+        if isinstance(e, Exception):
             await handle_proxy_exception(e)
 
         raise e
@@ -316,8 +361,8 @@ async def proxy_pass_websocket(
     if additional_headers:
         headers.update(additional_headers)
 
-    # Use subprotocols from scope if not provided explicitly
-    supported_subprotocols = subprotocols or websocket.scope.get("subprotocols")
+    # Use subprotocols from scope if not provided explicitly (omit empty list)
+    supported_subprotocols = subprotocols or websocket.scope.get("subprotocols") or None
 
     # Strip hop-to-hop headers
     headers = {k: v for k, v in headers.items() if k.lower() not in WS_HANDSHAKE_HEADERS}
@@ -328,7 +373,7 @@ async def proxy_pass_websocket(
         _params = inspect.signature(websockets.connect).parameters
         header_param = "additional_headers" if "additional_headers" in _params else "extra_headers"
 
-        connect_kwargs = {
+        connect_kwargs: dict[str, Any] = {
             header_param: headers,
             "subprotocols": supported_subprotocols,
             "open_timeout": timeout
@@ -358,8 +403,10 @@ async def proxy_pass_websocket(
                 raise WebSocketException(code=http_codes.WS_1008_POLICY_VIOLATION, reason=f"WebSocket Proxy Error: {e}"[:123]) # max 123 byte
         else:
             if websocket.client_state == WebSocketState.CONNECTED:
-                try: await websocket.close(code=http_codes.WS_1012_SERVICE_RESTART)
-                except: pass
+                try:
+                    await websocket.close(code=http_codes.WS_1012_SERVICE_RESTART)
+                except Exception:
+                    pass
             raise e
 
 

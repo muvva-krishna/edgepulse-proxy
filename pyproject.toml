@@ -32,6 +32,7 @@ dependencies = [
 dev = [
   "pytest>=8.0",
   "ruff>=0.4",
+  "mypy>=1.10",
   "pyyaml>=6.0",
 ]
 
@@ -48,4 +49,10 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
-ignore = ["E501", "E701", "E722", "W293"]
+ignore = ["E501", "E701", "W293"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true

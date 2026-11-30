@@ -33,6 +33,9 @@ class MetricsRegistry:
             self._duration_sum: Dict[str, float] = defaultdict(float)
             self._duration_count: Dict[str, int] = defaultdict(int)
             self._upstream_healthy: Dict[str, int] = {}
+            self._ws_connections_total: int = 0
+            self._ws_active_connections: int = 0
+            self._ws_errors_total: Dict[str, int] = defaultdict(int)
 
     def record_request(self, method: str, status_code: int, duration_seconds: float) -> None:
         with self._lock:
@@ -51,6 +54,19 @@ class MetricsRegistry:
     def set_upstream_health(self, upstream: str, healthy: bool) -> None:
         with self._lock:
             self._upstream_healthy[upstream] = 1 if healthy else 0
+
+    def record_ws_connect(self) -> None:
+        with self._lock:
+            self._ws_connections_total += 1
+            self._ws_active_connections += 1
+
+    def record_ws_disconnect(self) -> None:
+        with self._lock:
+            self._ws_active_connections = max(0, self._ws_active_connections - 1)
+
+    def record_ws_error(self, error_type: str) -> None:
+        with self._lock:
+            self._ws_errors_total[error_type] += 1
 
     def render(self) -> str:
         lines: list[str] = []
@@ -87,6 +103,21 @@ class MetricsRegistry:
             for upstream, val in sorted(self._upstream_healthy.items()):
                 lines.append(
                     f"proxy_upstream_healthy{_format_labels({'upstream': upstream})} {val}"
+                )
+
+            lines.append("# HELP proxy_websocket_connections_total Total WebSocket proxy connections.")
+            lines.append("# TYPE proxy_websocket_connections_total counter")
+            lines.append(f"proxy_websocket_connections_total {self._ws_connections_total}")
+
+            lines.append("# HELP proxy_websocket_active_connections Currently active WebSocket proxy connections.")
+            lines.append("# TYPE proxy_websocket_active_connections gauge")
+            lines.append(f"proxy_websocket_active_connections {self._ws_active_connections}")
+
+            lines.append("# HELP proxy_websocket_errors_total Total WebSocket proxy errors by type.")
+            lines.append("# TYPE proxy_websocket_errors_total counter")
+            for error_type, count in sorted(self._ws_errors_total.items()):
+                lines.append(
+                    f"proxy_websocket_errors_total{_format_labels({'error_type': error_type})} {count}"
                 )
 
         return "\n".join(lines) + "\n"

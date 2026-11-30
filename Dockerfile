@@ -27,8 +27,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     LOG_FORMAT=json \
     LOG_LEVEL=INFO
 
-RUN groupadd --system appgroup \
-    && useradd --system --gid appgroup --create-home appuser
+RUN groupadd --system --gid 10001 appgroup \
+    && useradd --system --uid 10001 --gid appgroup --create-home appuser
 
 WORKDIR /app
 
@@ -39,6 +39,6 @@ USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+    CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.getenv(\"PORT\", \"8000\")}/livez', timeout=3)"
 
-CMD ["uvicorn", "fastapi_reverse_proxy.server:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+CMD ["sh", "-c", "exec uvicorn fastapi_reverse_proxy.server:app --host \"${HOST:-0.0.0.0}\" --port \"${PORT:-8000}\" --no-access-log"]

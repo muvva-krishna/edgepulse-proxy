@@ -3,8 +3,9 @@ PYTHON := $(VENV)/bin/python
 UVICORN := $(VENV)/bin/uvicorn
 PYTEST := $(VENV)/bin/pytest
 RUFF := $(VENV)/bin/ruff
+MYPY := $(VENV)/bin/mypy
 
-.PHONY: install run test lint build
+.PHONY: install run test lint typecheck build
 
 install:
 	uv venv $(VENV)
@@ -18,6 +19,9 @@ test:
 
 lint:
 	$(RUFF) check src tests
+
+typecheck:
+	$(MYPY) src
 
 build:
 	docker build -t fastapi-reverse-proxy:local .
